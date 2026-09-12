@@ -56,7 +56,11 @@ import {
 } from '../telemetry/types.js';
 import { handleFallback } from '../fallback/handler.js';
 import { isFunctionResponse } from '../utils/messageInspectors.js';
-import { scrubHistory, scrubContents } from '../utils/historyHardening.js';
+import {
+  scrubHistory,
+  scrubContents,
+  scrubPart,
+} from '../utils/historyHardening.js';
 import {
   partListUnionToString,
   ensureStableToolIds,
@@ -880,7 +884,13 @@ export class GeminiChat {
     // before sending to the Gemini API. This whitelists only standard Gemini fields.
     let scrubbedHistory = this.context.config.isContextManagementEnabled()
       ? scrubHistory([...requestHistory])
-      : [...requestHistory];
+      : requestHistory.map((turn) => ({
+          ...turn,
+          content: {
+            ...turn.content,
+            parts: turn.content.parts?.map((p) => scrubPart(p)),
+          },
+        }));
 
     // Always coalesce consecutive roles to prevent 400 Bad Request errors
     scrubbedHistory = coalesceConsecutiveRoles(scrubbedHistory);

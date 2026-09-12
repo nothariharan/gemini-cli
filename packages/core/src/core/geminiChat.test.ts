@@ -1603,6 +1603,86 @@ describe('GeminiChat', () => {
       updateSpy.mockRestore();
     });
 
+    it('should scrub internal tracking properties from history even when context management is disabled', async () => {
+      vi.mocked(mockConfig.isContextManagementEnabled).mockReturnValue(false);
+
+      chat.addHistory({
+        role: 'user',
+        parts: [{ text: 'Please execute tool' }],
+      });
+      chat.addHistory({
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              name: 'test_tool',
+              args: { foo: 'bar' },
+            },
+            callIndex: 0,
+            customTrackingField: 'internal-data',
+          } as unknown as Part,
+        ],
+      });
+      chat.addHistory({
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: 'test_tool',
+              response: { result: 'ok' },
+            },
+          },
+        ],
+      });
+
+      const emptyStream = (async function* () {
+        yield {
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ text: 'done' }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        } as unknown as GenerateContentResponse;
+      })();
+
+      vi.mocked(mockContentGenerator.generateContentStream).mockResolvedValue(
+        emptyStream,
+      );
+
+      const stream = await chat.sendMessageStream(
+        { model: 'gemini-2.0-flash' },
+        'next turn',
+        'prompt-test-scrub',
+        new AbortController().signal,
+        LlmRole.MAIN,
+      );
+
+      for await (const _ of stream) {
+        // consume stream
+      }
+
+      expect(mockContentGenerator.generateContentStream).toHaveBeenCalled();
+      const lastCallArgs = vi
+        .mocked(mockContentGenerator.generateContentStream)
+        .mock.calls.at(-1)!;
+      const sentContents = (lastCallArgs[0] as { contents: Content[] })
+        .contents;
+
+      const modelTurn = sentContents.find(
+        (c) => c.role === 'model' && c.parts?.some((p) => 'functionCall' in p),
+      );
+      expect(modelTurn).toBeDefined();
+      const toolCallPart = modelTurn!.parts!.find(
+        (p) => 'functionCall' in p,
+      ) as Record<string, unknown>;
+      expect(toolCallPart['callIndex']).toBeUndefined();
+      expect(toolCallPart['customTrackingField']).toBeUndefined();
+    });
+
     it('should roll back the un-responded user turn from history when the stream is aborted/cancelled', async () => {
       const initialHistoryLength = chat.agentHistory.length;
       const abortController = new AbortController();

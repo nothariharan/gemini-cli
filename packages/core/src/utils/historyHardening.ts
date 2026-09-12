@@ -452,7 +452,7 @@ interface ThoughtPart extends Part {
 }
 
 function isThoughtPart(part: Part): part is ThoughtPart {
-  return 'thoughtSignature' in part;
+  return 'thoughtSignature' in part || 'thought' in part;
 }
 
 export function scrubPart(part: Part): Part {
@@ -475,7 +475,12 @@ export function scrubPart(part: Part): Part {
     scrubbed['functionCall'] = scrubbedCall;
   }
   if (isThoughtPart(part)) {
-    scrubbed['thoughtSignature'] = part.thoughtSignature;
+    if (part.thoughtSignature !== undefined) {
+      scrubbed['thoughtSignature'] = part.thoughtSignature;
+    }
+    if (part.thought !== undefined) {
+      scrubbed['thought'] = part.thought;
+    }
   }
   if ('functionResponse' in part && part.functionResponse) {
     const scrubbedResp: Record<string, unknown> = {
