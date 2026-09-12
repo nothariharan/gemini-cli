@@ -17,6 +17,29 @@ export interface AcknowledgedAgentsMap {
   };
 }
 
+function isAcknowledgedAgentsMap(
+  value: unknown,
+): value is AcknowledgedAgentsMap {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  for (const projectAgents of Object.values(value)) {
+    if (
+      typeof projectAgents !== 'object' ||
+      projectAgents === null ||
+      Array.isArray(projectAgents)
+    ) {
+      return false;
+    }
+    for (const hash of Object.values(projectAgents)) {
+      if (typeof hash !== 'string') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export class AcknowledgedAgentsService {
   private acknowledgedAgents: AcknowledgedAgentsMap = {};
   private loaded = false;
@@ -27,8 +50,15 @@ export class AcknowledgedAgentsService {
     const filePath = Storage.getAcknowledgedAgentsPath();
     try {
       const content = await fs.readFile(filePath, 'utf-8');
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      this.acknowledgedAgents = JSON.parse(content);
+      const parsed: unknown = JSON.parse(content);
+      if (isAcknowledgedAgentsMap(parsed)) {
+        this.acknowledgedAgents = parsed;
+      } else {
+        debugLogger.error(
+          'Failed to load acknowledged agents: Invalid shape in agents.json',
+        );
+        this.acknowledgedAgents = {};
+      }
     } catch (error: unknown) {
       if (!isNodeError(error) || error.code !== 'ENOENT') {
         debugLogger.error(

@@ -94,4 +94,41 @@ describe('AcknowledgedAgentsService', () => {
       false,
     );
   });
+
+  it.each([
+    ['null', 'null'],
+    ['empty array', '[]'],
+    ['number', '42'],
+    ['string', '"invalid"'],
+    ['boolean', 'true'],
+    ['nested null', '{"/project": null}'],
+    ['nested array', '{"/project": []}'],
+    ['nested non-string hash', '{"/project": {"AgentA": 123}}'],
+  ])(
+    'should degrade gracefully and not crash when agents.json has corrupt shape (%s)',
+    async (_label: string, fileContent: string) => {
+      const ackPath = Storage.getAcknowledgedAgentsPath();
+      await fs.mkdir(path.dirname(ackPath), { recursive: true });
+      await fs.writeFile(ackPath, fileContent, 'utf-8');
+
+      const service = new AcknowledgedAgentsService();
+
+      // isAcknowledged should not throw and return false
+      expect(await service.isAcknowledged('/project', 'AgentA', 'hash1')).toBe(
+        false,
+      );
+
+      // acknowledge should not throw and successfully persist the new agent
+      await service.acknowledge('/project', 'AgentA', 'hash1');
+      expect(await service.isAcknowledged('/project', 'AgentA', 'hash1')).toBe(
+        true,
+      );
+
+      // New instance loading from disk should successfully read the persisted acknowledgment
+      const newService = new AcknowledgedAgentsService();
+      expect(
+        await newService.isAcknowledged('/project', 'AgentA', 'hash1'),
+      ).toBe(true);
+    },
+  );
 });
