@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isWithinRoot, type FileSystemService } from '@google/gemini-cli-core';
+import {
+  isWithinRoot,
+  getErrorMessage,
+  type FileSystemService,
+} from '@google/gemini-cli-core';
 import type * as acp from '@agentclientprotocol/sdk';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,7 +38,7 @@ export class AcpFileSystemService implements FileSystemService {
   }
 
   private normalizeFileSystemError(err: unknown): never {
-    const errorMessage = err instanceof Error ? err.message : String(err);
+    const errorMessage = getErrorMessage(err);
     if (
       errorMessage.includes('Resource not found') ||
       errorMessage.includes('ENOENT') ||

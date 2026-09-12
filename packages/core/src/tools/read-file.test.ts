@@ -44,6 +44,7 @@ vi.mock('./jit-context.js', () => ({
 describe('ReadFileTool', () => {
   let tempRootDir: string;
   let tool: ReadFileTool;
+  let mockConfigInstance: Config;
   const abortSignal = new AbortController().signal;
 
   beforeEach(async () => {
@@ -51,7 +52,7 @@ describe('ReadFileTool', () => {
     const realTmp = await fsp.realpath(os.tmpdir());
     tempRootDir = await fsp.mkdtemp(path.join(realTmp, 'read-file-tool-root-'));
 
-    const mockConfigInstance = {
+    mockConfigInstance = {
       getFileService: () => new FileDiscoveryService(tempRootDir),
       getFileSystemService: () => new StandardFileSystemService(),
       getTargetDir: () => tempRootDir,
@@ -701,6 +702,45 @@ describe('ReadFileTool', () => {
       );
       expect(jitTextPart!['text']).toContain(
         'Auth rules: use httpOnly cookies.',
+      );
+    });
+
+    it('should route file reads through the configured FileSystemService', async () => {
+      const filePath = path.join(tempRootDir, 'custom-fs.txt');
+      await fsp.writeFile(filePath, 'disk content');
+
+      const mockFsService = {
+        readTextFile: vi.fn().mockResolvedValue('unsaved buffer from client'),
+        writeTextFile: vi.fn(),
+      };
+      vi.spyOn(mockConfigInstance, 'getFileSystemService').mockReturnValue(
+        mockFsService,
+      );
+
+      const invocation = tool.build({ file_path: 'custom-fs.txt' });
+      const result = await invocation.execute({ abortSignal });
+
+      expect(mockFsService.readTextFile).toHaveBeenCalledWith(filePath);
+      expect(result.llmContent).toContain('unsaved buffer from client');
+    });
+
+    it('should read client-only files through FileSystemService when file does not exist on disk', async () => {
+      const mockFsService = {
+        readTextFile: vi
+          .fn()
+          .mockResolvedValue('virtual workspace content from client'),
+        writeTextFile: vi.fn(),
+      };
+      vi.spyOn(mockConfigInstance, 'getFileSystemService').mockReturnValue(
+        mockFsService,
+      );
+
+      const invocation = tool.build({ file_path: 'virtual-only.txt' });
+      const result = await invocation.execute({ abortSignal });
+
+      expect(mockFsService.readTextFile).toHaveBeenCalled();
+      expect(result.llmContent).toContain(
+        'virtual workspace content from client',
       );
     });
   });

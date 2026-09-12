@@ -145,6 +145,27 @@ describe('AcpFileSystemService', () => {
         message: 'Resource not found for document',
       });
     });
+
+    it('should throw normalized ENOENT error when error is a plain wire error object', async () => {
+      service = new AcpFileSystemService(
+        mockConnection,
+        'session-1',
+        { readTextFile: true, writeTextFile: true },
+        mockFallback,
+        '/path/to',
+      );
+      mockConnection.readTextFile.mockRejectedValue({
+        code: -32000,
+        message: 'File does not exist: /path/to/missing',
+      });
+
+      await expect(
+        service.readTextFile('/path/to/missing'),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+        message: 'File does not exist: /path/to/missing',
+      });
+    });
   });
 
   describe('writeTextFile', () => {

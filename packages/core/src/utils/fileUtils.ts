@@ -10,7 +10,10 @@ import path from 'node:path';
 import type { PartUnion } from '@google/genai';
 import { isBinaryFile as isBinaryFileCheck } from 'isbinaryfile';
 import mime from 'mime/lite';
-import type { FileSystemService } from '../services/fileSystemService.js';
+import {
+  type FileSystemService,
+  StandardFileSystemService,
+} from '../services/fileSystemService.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { BINARY_EXTENSIONS } from './ignorePatterns.js';
 import { createRequire as createModuleRequire } from 'node:module';
@@ -480,11 +483,77 @@ export interface ProcessedFileReadResult {
   linesShown?: [number, number]; // For text files [startLine, endLine] (1-based for display)
 }
 
+function formatTextFileResult(
+  content: string,
+  filePath: string,
+  rootDirectory: string,
+  startLine?: number,
+  endLine?: number,
+): ProcessedFileReadResult {
+  const relativePathForDisplay = path
+    .relative(rootDirectory, filePath)
+    .replace(/\\/g, '/');
+  const lines = content.split(/\r?\n/);
+  const originalLineCount = lines.length;
+
+  let sliceStart = 0;
+  let sliceEnd = originalLineCount;
+
+  if (startLine !== undefined || endLine !== undefined) {
+    sliceStart = startLine ? startLine - 1 : 0;
+    sliceEnd = endLine
+      ? Math.min(endLine, originalLineCount)
+      : Math.min(sliceStart + DEFAULT_MAX_LINES_TEXT_FILE, originalLineCount);
+  } else {
+    sliceEnd = Math.min(DEFAULT_MAX_LINES_TEXT_FILE, originalLineCount);
+  }
+
+  // Ensure selectedLines doesn't try to slice beyond array bounds
+  const actualStart = Math.min(sliceStart, originalLineCount);
+  const selectedLines = lines.slice(actualStart, sliceEnd);
+
+  let linesWereTruncatedInLength = false;
+  const formattedLines = selectedLines.map((line) => {
+    if (line.length > MAX_LINE_LENGTH_TEXT_FILE) {
+      linesWereTruncatedInLength = true;
+      return line.substring(0, MAX_LINE_LENGTH_TEXT_FILE) + '... [truncated]';
+    }
+    return line;
+  });
+
+  const isTruncated =
+    actualStart > 0 ||
+    sliceEnd < originalLineCount ||
+    linesWereTruncatedInLength;
+  const llmContent = formattedLines.join('\n');
+
+  // By default, return nothing to streamline the common case of a successful read_file.
+  let returnDisplay = '';
+  if (actualStart > 0 || sliceEnd < originalLineCount) {
+    returnDisplay = `Read lines ${
+      actualStart + 1
+    }-${sliceEnd} of ${originalLineCount} from ${relativePathForDisplay}`;
+    if (linesWereTruncatedInLength) {
+      returnDisplay += ' (some lines were shortened)';
+    }
+  } else if (linesWereTruncatedInLength) {
+    returnDisplay = `Read all ${originalLineCount} lines from ${relativePathForDisplay} (some lines were shortened)`;
+  }
+
+  return {
+    llmContent,
+    returnDisplay,
+    isTruncated,
+    originalLineCount,
+    linesShown: [actualStart + 1, sliceEnd],
+  };
+}
+
 /**
  * Reads and processes a single file, handling text, images, and PDFs.
  * @param filePath Absolute path to the file.
  * @param rootDirectory Absolute path to the project root for relative path display.
- * @param _fileSystemService Currently unused in this function; kept for signature stability.
+ * @param fileSystemService File system service implementation for reading text content.
  * @param startLine Optional 1-based line number to start reading from.
  * @param endLine Optional 1-based line number to end reading at (inclusive).
  * @returns ProcessedFileReadResult object.
@@ -492,13 +561,29 @@ export interface ProcessedFileReadResult {
 export async function processSingleFileContent(
   filePath: string,
   rootDirectory: string,
-  _fileSystemService: FileSystemService,
+  fileSystemService: FileSystemService,
   startLine?: number,
   endLine?: number,
 ): Promise<ProcessedFileReadResult> {
   try {
     if (!fs.existsSync(filePath)) {
-      // Sync check is acceptable before async read
+      if (
+        fileSystemService &&
+        !(fileSystemService instanceof StandardFileSystemService)
+      ) {
+        try {
+          const content = await fileSystemService.readTextFile(filePath);
+          return formatTextFileResult(
+            content,
+            filePath,
+            rootDirectory,
+            startLine,
+            endLine,
+          );
+        } catch {
+          // Fall through to FILE_NOT_FOUND
+        }
+      }
       return {
         llmContent:
           'Could not read file because no file was found at the specified path.',
@@ -548,74 +633,29 @@ export async function processSingleFileContent(
             returnDisplay: `Skipped large SVG file (>1MB): ${relativePathForDisplay}`,
           };
         }
-        const content = await readFileWithEncoding(filePath);
+        const content =
+          fileSystemService &&
+          !(fileSystemService instanceof StandardFileSystemService)
+            ? await fileSystemService.readTextFile(filePath)
+            : await readFileWithEncoding(filePath);
         return {
           llmContent: content,
           returnDisplay: `Read SVG as text: ${relativePathForDisplay}`,
         };
       }
       case 'text': {
-        // Use BOM-aware reader to avoid leaving a BOM character in content and to support UTF-16/32 transparently
-        const content = await readFileWithEncoding(filePath);
-        const lines = content.split(/\r?\n/);
-        const originalLineCount = lines.length;
-
-        let sliceStart = 0;
-        let sliceEnd = originalLineCount;
-
-        if (startLine !== undefined || endLine !== undefined) {
-          sliceStart = startLine ? startLine - 1 : 0;
-          sliceEnd = endLine
-            ? Math.min(endLine, originalLineCount)
-            : Math.min(
-                sliceStart + DEFAULT_MAX_LINES_TEXT_FILE,
-                originalLineCount,
-              );
-        } else {
-          sliceEnd = Math.min(DEFAULT_MAX_LINES_TEXT_FILE, originalLineCount);
-        }
-
-        // Ensure selectedLines doesn't try to slice beyond array bounds
-        const actualStart = Math.min(sliceStart, originalLineCount);
-        const selectedLines = lines.slice(actualStart, sliceEnd);
-
-        let linesWereTruncatedInLength = false;
-        const formattedLines = selectedLines.map((line) => {
-          if (line.length > MAX_LINE_LENGTH_TEXT_FILE) {
-            linesWereTruncatedInLength = true;
-            return (
-              line.substring(0, MAX_LINE_LENGTH_TEXT_FILE) + '... [truncated]'
-            );
-          }
-          return line;
-        });
-
-        const isTruncated =
-          actualStart > 0 ||
-          sliceEnd < originalLineCount ||
-          linesWereTruncatedInLength;
-        const llmContent = formattedLines.join('\n');
-
-        // By default, return nothing to streamline the common case of a successful read_file.
-        let returnDisplay = '';
-        if (actualStart > 0 || sliceEnd < originalLineCount) {
-          returnDisplay = `Read lines ${
-            actualStart + 1
-          }-${sliceEnd} of ${originalLineCount} from ${relativePathForDisplay}`;
-          if (linesWereTruncatedInLength) {
-            returnDisplay += ' (some lines were shortened)';
-          }
-        } else if (linesWereTruncatedInLength) {
-          returnDisplay = `Read all ${originalLineCount} lines from ${relativePathForDisplay} (some lines were shortened)`;
-        }
-
-        return {
-          llmContent,
-          returnDisplay,
-          isTruncated,
-          originalLineCount,
-          linesShown: [actualStart + 1, sliceEnd],
-        };
+        const content =
+          fileSystemService &&
+          !(fileSystemService instanceof StandardFileSystemService)
+            ? await fileSystemService.readTextFile(filePath)
+            : await readFileWithEncoding(filePath);
+        return formatTextFileResult(
+          content,
+          filePath,
+          rootDirectory,
+          startLine,
+          endLine,
+        );
       }
       case 'audio': {
         const mimeType = getSupportedAudioMimeTypeForFile(filePath);
