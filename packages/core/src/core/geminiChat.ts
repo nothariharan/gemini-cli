@@ -878,9 +878,7 @@ export class GeminiChat {
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     // Last mile scrubbing to remove internal tracking properties (e.g. callIndex)
     // before sending to the Gemini API. This whitelists only standard Gemini fields.
-    let scrubbedHistory = this.context.config.isContextManagementEnabled()
-      ? scrubHistory([...requestHistory])
-      : [...requestHistory];
+    let scrubbedHistory = scrubHistory([...requestHistory]);
 
     // Always coalesce consecutive roles to prevent 400 Bad Request errors
     scrubbedHistory = coalesceConsecutiveRoles(scrubbedHistory);

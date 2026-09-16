@@ -415,6 +415,96 @@ describe('GeminiChat', () => {
       expect(modelTurn?.parts![0].functionCall).toBeDefined();
     });
 
+    it('should scrub internal tracking properties from history turns before calling generateContentStream even when isContextManagementEnabled is false', async () => {
+      const mockStream = (async function* () {
+        yield {
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                role: 'model',
+                parts: [{ text: 'Response' }],
+              },
+            },
+          ],
+        } as unknown as GenerateContentResponse;
+      })();
+
+      vi.mocked(mockContentGenerator.generateContentStream).mockResolvedValue(
+        mockStream,
+      );
+
+      expect(mockConfig.isContextManagementEnabled()).toBe(false);
+
+      chat.setHistory([
+        {
+          role: 'user',
+          parts: [{ text: 'Please execute the tool' }],
+        },
+        {
+          role: 'model',
+          parts: [
+            {
+              functionCall: { name: 'test_tool', args: { arg: 'val' } },
+              callIndex: 0,
+              executionId: 'exec-1234',
+              clientTimestamp: 12345678,
+            } as unknown as Part,
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'test_tool',
+                response: { output: 'Tool output' },
+              },
+              callIndex: 0,
+            } as unknown as Part,
+          ],
+        },
+      ]);
+
+      const stream = await chat.sendMessageStream(
+        { model: 'test-model' },
+        'Next user message',
+        'prompt-id-scrub-test',
+        new AbortController().signal,
+        LlmRole.MAIN,
+      );
+
+      for await (const _ of stream) {
+        // Consume stream
+      }
+
+      expect(mockContentGenerator.generateContentStream).toHaveBeenCalled();
+      const callArgs = vi.mocked(mockContentGenerator.generateContentStream)
+        .mock.calls[0][0];
+       
+      const sentContents = callArgs.contents as Content[];
+
+      const modelTurn = sentContents.find(
+        (c) => c.role === 'model' && c.parts?.some((p) => p.functionCall),
+      );
+      expect(modelTurn).toBeDefined();
+      const functionCallPart = modelTurn!.parts!.find((p) => p.functionCall);
+      expect(functionCallPart).toBeDefined();
+      expect(functionCallPart).not.toHaveProperty('callIndex');
+      expect(functionCallPart).not.toHaveProperty('executionId');
+      expect(functionCallPart).not.toHaveProperty('clientTimestamp');
+
+      const userResponseTurn = sentContents.find(
+        (c) => c.role === 'user' && c.parts?.some((p) => p.functionResponse),
+      );
+      expect(userResponseTurn).toBeDefined();
+      const functionResponsePart = userResponseTurn!.parts!.find(
+        (p) => p.functionResponse,
+      );
+      expect(functionResponsePart).toBeDefined();
+      expect(functionResponsePart).not.toHaveProperty('callIndex');
+    });
+
     it('should fail if the stream ends with an empty part and has no finishReason', async () => {
       // 1. Mock a stream that ends with an invalid part and has no finish reason.
       const streamWithNoFinish = (async function* () {
