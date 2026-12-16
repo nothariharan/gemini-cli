@@ -536,7 +536,8 @@ export function parseBashCommandDetails(
   const hasError =
     tree.rootNode.hasError ||
     details.length === 0 ||
-    hasPromptCommandTransform(tree.rootNode);
+    hasPromptCommandTransform(tree.rootNode) ||
+    hasBashBoundaryMismatch(tree.rootNode, command);
 
   if (hasError) {
     let query = null;
@@ -1053,7 +1054,9 @@ function hasBashTreeRedirection(
   fallbackCheck: () => boolean,
 ): boolean {
   const tree = parseCommandTree(command);
-  if (!tree) return fallbackCheck();
+  if (!tree || hasBashBoundaryMismatch(tree.rootNode, command)) {
+    return fallbackCheck();
+  }
 
   const stack: Node[] = [tree.rootNode];
   while (stack.length > 0) {
@@ -1224,14 +1227,101 @@ function hasUnquotedWordSyntax(text: string): boolean {
   return false;
 }
 
-const WHITESPACE = /\s/;
+// Bash splits words only at spaces, tabs, and newlines.
+const WHITESPACE = /[ \t\n]/;
+
+/** Characters after which bash starts a comment at `#`. */
+const COMMENT_PREFIXES = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')']);
+
+/**
+ * Syntax tree node types whose text can contain a line ending that doesn't end
+ * a command.
+ */
+const LINE_ENDING_TEXT_NODE_TYPES = new Set([
+  'raw_string',
+  'string',
+  'ansi_c_string',
+  'translated_string',
+  'heredoc_body',
+  'comment',
+]);
+
+/**
+ * Checks whether tree-sitter-bash and bash disagree on where a comment starts
+ * or a command ends, so the parsed commands don't match what bash runs.
+ *
+ * - Bash starts a comment only when `#` begins a word: after a space, a tab, a
+ *   newline, `;`, `&`, `|`, `(`, or `)` that isn't escaped. tree-sitter-bash
+ *   also starts one after a form feed, a vertical tab, a carriage return, or
+ *   an escaped tab or newline.
+ * - Bash reads a backslash before `\r\n` as a quoted carriage return, and the
+ *   newline then ends the command. tree-sitter-bash reads the sequence as a
+ *   line continuation and joins the two lines.
+ */
+function hasBashBoundaryMismatch(root: Node, command: string): boolean {
+  // An odd run of backslashes right before `index` escapes that character.
+  const isEscaped = (index: number): boolean => {
+    let backslashes = 0;
+    while (command[index - 1 - backslashes] === '\\') {
+      backslashes += 1;
+    }
+    return backslashes % 2 === 1;
+  };
+
+  const stack: Node[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) {
+      continue;
+    }
+    if (current.type === 'comment' && current.startIndex > 0) {
+      const previous = current.startIndex - 1;
+      if (!COMMENT_PREFIXES.has(command[previous]) || isEscaped(previous)) {
+        return true;
+      }
+    }
+    for (let i = current.childCount - 1; i >= 0; i -= 1) {
+      const child = current.child(i);
+      if (child) {
+        stack.push(child);
+      }
+    }
+  }
+
+  for (
+    let lineEnd = command.indexOf('\r\n');
+    lineEnd !== -1;
+    lineEnd = command.indexOf('\r\n', lineEnd + 1)
+  ) {
+    if (!isEscaped(lineEnd)) {
+      continue;
+    }
+    let isText = false;
+    for (
+      let node = root.descendantForIndex(lineEnd - 1, lineEnd);
+      node;
+      node = node.parent
+    ) {
+      if (LINE_ENDING_TEXT_NODE_TYPES.has(node.type)) {
+        isText = true;
+        break;
+      }
+    }
+    if (!isText) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Checks for a backslash-newline line continuation that changes an argument.
  * Bash removes the pair before it splits words, so `-ex\<newline>ec` runs as
  * `-exec`, and the pair is also removed inside double quotes. A continuation
  * between two separate words (whitespace on either side) doesn't change any
- * argument. Continuations inside single quotes or comments are literal.
+ * argument. Continuations inside single quotes or comments are literal. A
+ * backslash before `\r\n` isn't a continuation in bash: it quotes the carriage
+ * return, and the newline ends the command.
  */
 function hasArgumentLineContinuation(root: Node, command: string): boolean {
   for (
@@ -1268,6 +1358,9 @@ function hasArgumentLineContinuation(root: Node, command: string): boolean {
     if (isLiteral) {
       continue;
     }
+    if (end !== newline) {
+      return true;
+    }
 
     const before = command[backslash - 1];
     const after = command[newline + 1];
@@ -1292,8 +1385,9 @@ function hasArgumentLineContinuation(root: Node, command: string): boolean {
  * inside an unquoted word. Tilde expansion isn't reported.
  *
  * Returns `true` when the command can't be parsed (parser unavailable, parse
- * timeout, or syntax errors), and `false` when the configured shell isn't
- * bash.
+ * timeout, or syntax errors) or when the parser and bash disagree on where a
+ * comment starts or a command ends, and `false` when the configured shell
+ * isn't bash.
  */
 export function hasUnresolvedShellExpansion(command: string): boolean {
   if (getShellConfiguration().shell !== 'bash') {
@@ -1309,7 +1403,10 @@ export function hasUnresolvedShellExpansion(command: string): boolean {
   }
 
   try {
-    if (tree.rootNode.hasError) {
+    if (
+      tree.rootNode.hasError ||
+      hasBashBoundaryMismatch(tree.rootNode, command)
+    ) {
       return true;
     }
 
